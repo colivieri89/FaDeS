@@ -28,6 +28,7 @@ function readStore(file) {
 // events: 'progress' {done, total, resumed, elapsed_s, eta_s}, 'result' {index, result}, 'notify' {index, ...} (messages of a
 // running job: partial results, progress), 'error' (Error)
 function runJobs(jobs, { workers = defaultWorkers(), store = null, order = null, nativeMath = false } = {}) {
+  workers = Math.max(1, Math.floor(workers) || 1);
   const ev = new EventEmitter();
   const keys = jobs.map(jobKey);
   const results = new Array(jobs.length).fill(null);
@@ -90,4 +91,11 @@ function runJobs(jobs, { workers = defaultWorkers(), store = null, order = null,
   return ev;
 }
 
-module.exports = { runJobs, jobKey, defaultWorkers };
+// one job: a Promise of its result, rejected if the job fails
+const runOne = (job, opts = {}) => new Promise((resolve, reject) => {
+  const ev = runJobs([job], Object.assign({ workers: 1 }, opts));
+  ev.on('error', (e) => reject(new Error(e.message.replace(/^\{.*?\}: (Error: )?/, ''))));      // without the tag of the job
+  ev.done.then((r) => resolve(r[0]));
+});
+
+module.exports = { runJobs, runOne, jobKey, defaultWorkers };

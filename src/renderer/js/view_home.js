@@ -56,7 +56,7 @@
       const P = Object.assign({}, info.materials, { H: 5, t: 0.30, mechanism: 'total', bx: 0.15, by: 0.15, engine: 'planck',
         variability: Object.assign({ seed: 3 }, info.variability) });
       window.api.startSingle(P).then(({ id }) => {
-        const offN = window.api.onSingleNotify((m) => { if (m.id === id && m.partial && !demo) { stage.setPartial(m.partial); } });
+        const offN = window.api.onSingleNotify((m) => { if (m.id === id && m.partial && !demo && FD.current === 'home') stage.setPartial(m.partial); });
         const offD = window.api.onSingleDone((m) => { if (m.id !== id) return; offN(); offD(); offE(); demo = m.result; pending = false; if (FD.current === 'home') show(); });
         const offE = window.api.onSingleError((m) => { if (m.id !== id) return; offN(); offD(); offE(); pending = false; });
       });

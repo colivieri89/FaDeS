@@ -9,10 +9,12 @@
 const { wallGeometry } = require('../../sim/core/geometry');
 const { solveRigidPhase } = require('../../sim/core/rigid_phase');
 const SEC = require('./sections');
+const { fixed2 } = require('../stats');
 
-// tensile strengths [MPa] -> keys of the result ('0.04MPa') and values [Pa]
+// tensile strengths [MPa] -> keys of the result ('0.04MPa', '0.125MPa': two decimals, or as many as the strength has, since
+// two_block.js reads the strength from its key) and values [Pa]
 const DEFAULT_FT = [0.04, 0.10];
-const ftKey = (x) => `${Number(x).toFixed(2)}MPa`;
+const ftKey = (x) => `${fixed2(x)}MPa`;
 const ftPa = (x) => Math.round(x * 1e9) / 1e3;
 
 function analyse(cfg, seed, stepDeg, rigidOpts = {}, ftMPa = DEFAULT_FT) {

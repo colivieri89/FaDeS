@@ -22,7 +22,7 @@
   };
   function variability() {
     if (S.variability === 'none') return { sdThetaDeg: 0, sdBlockRel: 0, sdMuRel: 0 };
-    if (S.variability === 'custom') return { sdThetaDeg: +S.sd.theta, sdBlockRel: S.sd.block / 100, sdMuRel: S.sd.mu / 100 };
+    if (S.variability === 'custom') return { sdThetaDeg: FD.number(S.sd.theta, 'the sd of the start angle'), sdBlockRel: FD.number(S.sd.block, 'the sd of the block joints') / 100, sdMuRel: FD.number(S.sd.mu, 'the sd of the friction') / 100 };
     return info.variability;
   }
   function studyOptions() {
@@ -31,8 +31,9 @@
     if (S.source === 'grid') {
       const g = S.grid, pp = info.materials;
       o.grid = { mechanism: g.mechanism, heights: numList(g.heightsText, 'Heights'), thicknesses: numList(g.thicknessesText, 'Thicknesses'),
-        bx: +g.bx, by: +g.by, diatoneStep: +g.diatoneStep, mu: +(g.mu ?? pp.mu), muG: +(g.muG ?? pp.muG), e: +(g.e ?? pp.e), rho: +(g.rho ?? pp.rho) };
-      if (g.mechanism === 'partial') o.grid.HrRatio = +g.HrRatio;
+        bx: FD.number(g.bx, 'the block width bx'), by: FD.number(g.by, 'the block height by'), diatoneStep: FD.number(g.diatoneStep, 'the spacing of the diatone courses (0 = none)'),
+        mu: FD.number(g.mu ?? pp.mu, 'the friction μ'), muG: FD.number(g.muG ?? pp.muG, 'the friction μg'), e: FD.number(g.e ?? pp.e, 'the restitution e'), rho: FD.number(g.rho ?? pp.rho, 'the density ρ') };
+      if (g.mechanism === 'partial') o.grid.HrRatio = FD.number(g.HrRatio, 'the overturning part Hr / H');
     } else if (S.source === 'csv') {
       if (!S.csv.walls.length) throw new Error('load a CSV file of walls first');
       o.walls = S.csv.walls;
@@ -171,7 +172,7 @@
       S.csv.walls = await window.api.wallsFromCSV(await f.text()); S.csv.name = f.name;
       els.csvLab.textContent = `${f.name}: ${S.csv.walls.length} walls`;
       renderCSVTable(); refreshEstimate();
-    } catch (e) { FD.toast(`Could not read ${f.name}: ${String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`); }
+    } catch (e) { FD.toast(`Could not read ${f.name}: ${FD.errText(e)}`); }
   }
   function renderCSVTable() {
     if (!els.csvTable) return;
@@ -194,22 +195,24 @@
       const est = await window.api.estimate('study', opts, S.workers);
       els.runBtn.disabled = false;
       els.estimate.textContent = `${est.nConfigs} walls × ${opts.seeds.length} seeds = ${est.nRuns.toLocaleString('en-US')} runs · about ${FD.duration(est.wall_s)} with ${S.workers} parallel runs (a rough figure from the run times of the paper on an Apple M4; runs already stored are reused)`;
-    } catch (e) { els.estimate.textContent = String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''); els.runBtn.disabled = !S.running; }
+    } catch (e) { els.estimate.textContent = FD.errText(e); els.runBtn.disabled = !S.running; }
   }
 
   async function start() {
     let opts;
     try { opts = studyOptions(); } catch (e) { FD.toast(e.message); return; }
-    S.error = null; S.progress = { done: 0, total: 0 };
-    const { id } = await window.api.startStudy('study', opts, S.workers);
-    S.running = id;
+    if (S.running || S.starting) return;
+    S.starting = true;
+    let id;
+    try { ({ id } = await window.api.startStudy('study', opts, S.workers)); } catch (e) { FD.toast(FD.errText(e)); return; } finally { S.starting = false; }
+    S.error = null; S.progress = { done: 0, total: 0 }; S.running = id;
     const offP = window.api.onStudyProgress((m) => { if (m.id !== id) return; S.progress = m; renderStatus(); });
     const offS = window.api.onStudyPartial((m) => { if (m.id !== id) return; S.summary = m.summary; S.computed = true; renderResults(); });
     const offE = window.api.onStudyError((m) => { if (m.id !== id) return; S.error = m.message; renderStatus(); });
     const offD = window.api.onStudyDone((m) => {
       if (m.id !== id) return;
       offP(); offS(); offE(); offD();
-      S.running = null; S.summary = m.summary; S.computed = true; S.cancelled = m.cancelled;
+      S.running = null; S.cancelled = m.cancelled; if (m.summary) { S.summary = m.summary; S.computed = true; }
       refreshEstimate(); renderStatus(); renderResults();
       FD.toast(m.cancelled ? 'Study stopped; the runs done so far are stored and will be reused' : 'Study complete');
     });
@@ -231,7 +234,7 @@
     els.status.replaceChildren(h('div', { class: 'card', style: 'margin-top:16px' },
       h('div', { class: 'row', style: 'margin-bottom:8px' }, h('b', {}, S.running ? 'Running' : S.cancelled ? 'Stopped' : 'Done'), h('span', { class: 'muted small' }, parts.join(' · '))),
       h('div', { class: 'progress' + (S.running && !p.total ? ' indet' : '') }, h('div', { style: `width:${(pct * 100).toFixed(1)}%` })),
-      S.error ? h('p', { class: 'small', style: 'color:var(--critical)' }, S.error.split('\n')[0]) : null));
+      S.error ? h('p', { class: 'small', style: 'color:var(--critical)' }, FD.errText(S.error)) : null));
   }
 
   // ------------------------------------------------------------------ results
@@ -246,6 +249,7 @@
       els.tiles.replaceChildren();
       els.legend.replaceChildren();
       els.chartBox.replaceChildren(h('div', { class: 'placeholder' }, h('div', {}, h('b', {}, 'Nothing computed yet'), 'Choose the walls and press Run the study.')));
+      for (const k of ['chart', 'cb', 'cc']) if (els[k]) els[k].destroy();
       els.chart = null;
       for (const k of ['b', 'c']) { els['legend' + k].replaceChildren(); els['box' + k].replaceChildren(); els['c' + k] = null; }
       els.tableSub.textContent = '';
@@ -312,7 +316,7 @@
       { label: 'Heap at W [m]', n: true, title: 'height of the debris at the distance W, median', get: (r) => r.street ? fmt(r.street.heapAtW) : '–', csv: (r) => r.street ? r.street.heapAtW : '' });
     if (T.nCompared) cols.push(
       { label: 'Paper P95 [m]', n: true, get: (r) => r.paper ? fmt(r.paper.p95, 3) : '–', csv: (r) => r.paper ? r.paper.p95 : '' },
-      { label: 'Δ P95 [%]', n: true, get: (r) => r.paper ? signedPct((r.p95 / r.paper.p95 - 1) * 100) : '–', csv: (r) => r.paper ? (r.p95 / r.paper.p95 - 1) * 100 : '' },
+      { label: 'Δ P95 [%]', n: true, title: 'medians over the seeds that the program and the paper both have', get: (r) => r.paper ? signedPct((r.paper.own.p95 / r.paper.p95 - 1) * 100) : '–', csv: (r) => r.paper ? (r.paper.own.p95 / r.paper.p95 - 1) * 100 : '' },
       { label: 'Paper Lmax [m]', n: true, get: (r) => r.paper ? fmt(r.paper.Lmax, 3) : '–', csv: (r) => r.paper ? r.paper.Lmax : '' });
     els.cols = cols;
     els.table.replaceChildren(FD.table(sm.rows, cols));
@@ -340,6 +344,7 @@
     const specB = { height: 300, x: xAxis, y: { label: 'P95 / H (seed medians)', min: 0 }, series: sb, hlines: [{ y: 1, color: '--axis', dash: true }], tooltip: tip };
     if (els.cb) els.cb.update(specB); else { els.boxb.replaceChildren(); els.cb = new FD.Chart(els.boxb, specB); }
     if (!withInc.length) {
+      if (els.cc) els.cc.destroy();
       els.cc = null;
       els.boxc.replaceChildren(h('div', { class: 'placeholder' }, h('div', {}, h('b', {}, 'No increment to show'), 'The break-up measure is not available for these walls.')));
       return;

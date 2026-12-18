@@ -2,16 +2,19 @@
 // wall in total collapse: the jobs, their compact records and the summaries, with the rules of the paper's analysis.
 // A wall that is one of the worked examples is compared with the paper's results for it.
 'use strict';
-const { resolveParams } = require('../../sim/core/params');
 const { wallGeometry } = require('../../sim/core/geometry');
 const { solveRigidPhase } = require('../../sim/core/rigid_phase');
 const D = require('../defaults');
 const EX = require('../examples');
+const W = require('../walls');
+const { fixed2 } = require('../stats');
+const { csvLine } = require('../csv');
 const SEC = require('./sections');
 const FALL = require('./fall_checks');
 const TB = require('./two_block');
 
 const STEP_DEG = 0.25;                 // rotation step of the checks of the intact panel
+const REVISION = 2;                    // format of a stored result: results stored in another format are not reused
 const deg = (phi) => -phi * 180 / Math.PI;
 const ftKeys = (fts) => fts.map(FALL.ftKey);
 
@@ -113,11 +116,12 @@ const rigidExampleOf = (w) => totalExamples().find(x => near(w.H, x.wall.H) && n
 // the step halved, energy balance of the slide regime, and the friction demand |T|/N of the closed form along the fall
 function rigidCheck(w) {
   const mu = w.mu != null ? w.mu : D.MATERIALS.mu, muG = w.muG != null ? w.muG : mu;
-  const P = resolveParams({ H: w.H, t: w.t, mechanism: 'total', mu, muG, variability: Object.assign({ seed: 1 }, D.NOMINAL) });
+  const P = W.checkInput({ H: w.H, t: w.t, mechanism: 'total', mu, muG, variability: Object.assign({ seed: 1 }, D.NOMINAL) });
   const geom = wallGeometry(P);
   const a = solveRigidPhase(P, geom), b = solveRigidPhase(P, geom, { h: 5e-5 }), e = solveRigidPhase(P, geom, { slideEnergy: true });
   const slip = a.log.find(l => l.reason === 'slip');
-  const cf = slipClosedForm(P.t, P.Hr, mu, P.theta0.deltaDeg);
+  // a root of the closed form past the landing is not a slip of the wall
+  const root = slipClosedForm(P.t, P.Hr, mu, P.theta0.deltaDeg), cf = root != null && root <= a.theta_deg ? root : null;
   const landing = Math.max(...['omega', 'vx', 'vy'].map(k => Math.abs(b.state[k] - a.state[k]) / Math.max(Math.abs(a.state[k]), 1e-9)));
   const demand = demandCurve(P.t, P.Hr, slip ? slip.theta_deg : a.theta_deg, P.theta0.deltaDeg);
   const ex = rigidExampleOf({ H: w.H, t: w.t, mu, muG });
@@ -154,6 +158,8 @@ function wallsOf(o) {
     if (w.rho != null) cfg.rho = +w.rho;
     if (w.diatoneStep != null) cfg.diatoneStep = +w.diatoneStep;
     if (!(cfg.H > 0 && cfg.t > 0 && cfg.t < cfg.H)) throw new Error(`wall ${cfg.id}: H and t must be positive, t < H`);
+    const full = W.wall(cfg);                       // the limits of the simulator, before any job starts
+    try { W.checkInput(W.wallParams(full, 1, D.NOMINAL)); } catch (e) { throw new Error(`wall ${cfg.id}: ${e.message}`); }
     out.push(cfg);
   };
   for (const id of o.examples || []) {
@@ -161,7 +167,7 @@ function wallsOf(o) {
     if (!x) throw new Error(`no example called ${id}`);
     add(x.wall, out.length);
   }
-  if (o.grid) for (const H of o.grid.heights) for (const t of o.grid.thicknesses) add(Object.assign({}, o.grid, { id: `H${H}_t${Number(t).toFixed(2)}`, H, t }), out.length);
+  if (o.grid) for (const H of o.grid.heights) for (const t of o.grid.thicknesses) add(Object.assign({}, o.grid, { id: `H${H}_t${fixed2(t)}`, H, t }), out.length);
   (o.walls || []).forEach(add);
   const ids = new Set();
   for (const c of out) { if (ids.has(c.id)) throw new Error(`two walls are called ${c.id}`); ids.add(c.id); }
@@ -170,7 +176,9 @@ function wallsOf(o) {
 function plan(options = {}) {
   const o = Object.assign({}, DEFAULT_OPTIONS, options);
   if (o.examples == null) o.examples = o.grid || (o.walls && o.walls.length) ? [] : totalExamples().map(x => x.id);
-  const fts = [...new Set((o.fts || []).map(Number))].filter(x => x > 0).sort((a, b) => a - b);
+  const given = (o.fts || []).map(Number);
+  if (!given.every(x => Number.isFinite(x) && x >= 0)) throw new Error('the tensile strengths must be positive numbers [MPa]');
+  const fts = [...new Set(given)].filter(x => x > 0).sort((a, b) => a - b);   // no tensile strength is always analysed
   o.fts = fts;
   const configs = wallsOf(o);
   if (!configs.length) throw new Error('no total-collapse wall to check');
@@ -233,7 +241,7 @@ function summarize(p, results) {
     totals: {
       n: R.length, nHinge: R.filter(r => r.firstViolation).length,
       thetaRange: range(hinged.map(r => run0(r).thetaOnset)), sRange: range(hinged.map(r => run0(r).sOverH)),
-      allInnerFace: hinged.every(r => run0(r).side === 'inner-face corner'),
+      allInnerFace: hinged.length > 0 && hinged.every(r => run0(r).side === 'inner-face corner'),
       nLower: low.length, nLowerSlide: hinged.filter(r => run0(r).end === 'jointSliding').length,
       lowerMsRange: range(low.map(r => 1000 * run0(r).tAfterHinge)), validDegMax: low.length ? Math.max(...low.map(r => run0(r).thetaEnd[0] - run0(r).thetaOnset)) : NaN,
       nUpper: up.length, nUpperSlide: R.filter(r => r.b2 && r.b2.end === 'jointSliding').length,
@@ -291,8 +299,8 @@ function toCSV(s) {
       .concat(...s.keys.map(k => [r.elastic && r.elastic[k] ? v(r.elastic[k].theta) : 'none', r.plastic && r.plastic[k] ? v(r.plastic[k].theta) : 'none',
         r.fc && r.fc[k] ? r.fc[k].end : '', r.pl && r.pl[k] ? r.pl[k].end : '']));
   });
-  return [head].concat(rows).map(r => r.join(',')).join('\n') + '\n';
+  return [head].concat(rows).map(csvLine).join('\n') + '\n';
 }
 
-module.exports = { execute, KINDS, toCSV, plan, estimate, summarize, exampleSummary, exampleRigid, exampleOf, totalExampleIds: () => totalExamples().map(x => x.id), compact, integrityRecord, integrityTrace,
+module.exports = { execute, KINDS, REVISION, toCSV, plan, estimate, summarize, exampleSummary, exampleRigid, exampleOf, totalExampleIds: () => totalExamples().map(x => x.id), compact, integrityRecord, integrityTrace,
                    rigidCheck, rigidChecks, slipClosedForm, toeClosedForm, demandCurve, wallsOf, checkWalls, DEFAULT_OPTIONS, RUN_KEYS };

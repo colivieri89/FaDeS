@@ -2,7 +2,9 @@
 // given take the default values), from a grid of heights and thicknesses or from a CSV file; and the input of the
 // simulator for one wall and one seed.
 'use strict';
+const { resolveParams } = require('../sim/core/params');
 const D = require('./defaults');
+const { isSeed, fixed2 } = require('./stats');
 
 const WALL_DEFAULTS = { mechanism: 'total', Hr: null, bx: 0.15, by: 0.15, diatoneStep: D.MATERIALS.diatones.step,
   diatoneH: D.MATERIALS.diatones.h, mu: D.MATERIALS.mu, muG: D.MATERIALS.muG, e: D.MATERIALS.e, rho: D.MATERIALS.rho, W: null };
@@ -14,10 +16,27 @@ function checkWall(w) {
   if (!['total', 'partial'].includes(w.mechanism)) bad("the mechanism must be 'total' or 'partial'");
   if (w.mechanism === 'partial' && !(w.Hr > 0 && w.Hr < w.H)) bad('a partial collapse needs 0 < Hr < H');
   if (!(w.bx > 0 && w.by > 0)) bad('the block size must be positive');
-  if (!(w.diatoneStep >= 0)) bad('the diatone spacing must be 0 (none) or positive');
+  // courses closer than their own height would overlap
+  if (!(w.diatoneStep === 0 || w.diatoneStep >= w.diatoneH)) bad(`the diatone spacing must be 0 (none) or at least the height of a course, ${w.diatoneH} m`);
   if (!(w.mu >= 0 && w.muG >= 0 && w.e >= 0 && w.e <= 1 && w.rho > 0)) bad('friction >= 0, restitution in [0, 1], density > 0');
   if (w.W != null && !(w.W > 0)) bad('the street width W must be positive');
   return w;
+}
+
+// the input of one run, checked before it starts: the limits of the simulator (resolveParams), the size of the wall, the
+// seed, the variability, and the friction at the toe, which must hold the wall at the start of the rotation for every
+// draw (at rest the toe needs |T|/N = 3 sin d cos d / (4 - 3 sin^2 d), d = rotation past the tipping angle)
+function checkInput(user) {
+  const P = resolveParams(user), V = P.variability, bad = (m) => { throw new Error(m); };
+  if (!(P.H <= 60)) bad('the height H must be in (0, 60] m');
+  if (!(P.rho > 0 && Number.isFinite(P.rho))) bad('the density must be positive');
+  if (P.diatones.on && !(P.diatones.step >= P.diatones.h)) bad(`the diatone spacing must be 0 (none) or at least the height of a course, ${P.diatones.h} m`);
+  if (!isSeed(V.seed)) bad('the seed must be an integer from 1');
+  if (![V.sdThetaDeg, V.sdBlockRel, V.sdMuRel].every(x => Number.isFinite(x) && x >= 0)) bad('the standard deviations must be 0 or positive');
+  if (!(V.sdMuRel <= 0.5)) bad('the sd of the friction must be at most 50 % (the draws reach two standard deviations)');
+  const d = (P.theta0.deltaDeg + 2 * V.sdThetaDeg) * Math.PI / 180, need = 3 * Math.sin(d) * Math.cos(d) / (4 - 3 * Math.sin(d) ** 2);
+  if (!(P.mu * (1 - 2 * V.sdMuRel) > need)) bad(`the friction between blocks is too low: the toe would slide from the start of the rotation (with this variability it must be above ${(need / (1 - 2 * V.sdMuRel)).toFixed(3)})`);
+  return P;
 }
 
 // a wall from a partial description; a partial collapse may give Hr directly or as a fraction of H (HrRatio)
@@ -37,7 +56,7 @@ function grid(spec) {
   const out = [];
   for (const H of heights) for (const t of thicknesses) {
     const hr = common.mechanism === 'partial' ? (common.Hr != null ? common.Hr : common.HrRatio * H) : null;
-    out.push(wall(Object.assign({}, common, { id: `H${H}_t${Number(t).toFixed(2)}` + (hr != null ? `_Hr${+hr.toFixed(3)}` : ''), H, t }), out.length));
+    out.push(wall(Object.assign({}, common, { id: `H${H}_t${fixed2(t)}` + (hr != null ? `_Hr${+hr.toFixed(3)}` : ''), H, t }), out.length));
   }
   return out;
 }
@@ -74,4 +93,4 @@ function wallsFromRows(rows) {
   });
 }
 
-module.exports = { WALL_DEFAULTS, checkWall, wall, grid, wallParams, wallsFromRows };
+module.exports = { WALL_DEFAULTS, checkWall, checkInput, wall, grid, wallParams, wallsFromRows };

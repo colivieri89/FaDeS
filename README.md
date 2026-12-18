@@ -84,12 +84,12 @@ Every parameter can be changed. The defaults are the values of the paper.
 | mechanism, Hr | total collapse, or partial collapse of the top Hr metres | total |
 | t | thickness of the wall, m | |
 | bx × by | block size across the thickness × along the height, m | 0.15 × 0.15 |
-| diatone spacing | through-stone courses 0.20 m high every … m; 0 = none | 2 |
+| diatone spacing | through-stone courses 0.20 m high every … m (at least 0.20); 0 = none | 2 |
 | μ, μg | Coulomb friction between blocks, and against the street | 0.75, 0.75 |
 | e | coefficient of restitution of every contact | 0.02 |
 | ρ | density, kg/m³ | 1900 |
 | variability | sd of the start angle, of the block joints and of the friction | 0.2°, 10 %, 5 % |
-| seeds | each seed draws the start angle, the block joints and the friction | 1–20 |
+| seeds | integers from 1; each seed draws the start angle, the block joints and the friction | 1–20 |
 | W | width of the street, m (optional) | |
 
 ## Scope of the model
@@ -162,6 +162,9 @@ node src/cli/cli.js integrity --walls my_walls.csv
 
 node src/cli/cli.js --help
 ```
+
+Options are written `--name value` or `--name=value`; one that the command does not have, or a value outside the limits of
+the simulator, stops the command with a message. The options given with `--example` change its wall.
 
 Every finished run is stored as soon as it ends, so a stopped study resumes where it stopped.
 

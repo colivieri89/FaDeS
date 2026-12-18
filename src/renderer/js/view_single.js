@@ -5,13 +5,16 @@
   // the worked examples: their walls with the default materials and variability
   const presets = (info) => info.examples.map(x => ({ id: x.id, name: x.title, mech: x.wall.mechanism, H: x.wall.H, Hr: x.wall.Hr, t: x.wall.t,
     bx: x.wall.bx, by: x.wall.by, dia: x.wall.diatoneStep }));
-  const state = { form: null, stage: null, running: null, last: null };
+  const state = { form: null, stage: null, running: null, partial: null, last: null };
 
   function numberField(id, label, unit, value, step, min, max) {
     return h('label', { class: 'field' }, h('span', {}, label, ' ', h('span', { class: 'unit' }, unit)),
       h('input', { id, type: 'number', value, step, min, max }));
   }
-  const val = (id) => +document.getElementById(id).value;
+  const NAMES = { 'f-H': 'the height H', 'f-Hr': 'the collapsing height Hr', 'f-t': 'the thickness t', 'f-bx': 'the block width bx', 'f-by': 'the block height by',
+    'f-dia': 'the spacing of the diatone courses (0 = none)', 'f-mu': 'the friction μ', 'f-muG': 'the friction μg', 'f-e': 'the restitution e', 'f-rho': 'the density ρ',
+    'f-seed': 'the seed', 'f-sdTheta': 'the sd of the start angle', 'f-sdBlock': 'the sd of the block joints', 'f-sdMu': 'the sd of the friction' };
+  const val = (id) => FD.number(document.getElementById(id).value, NAMES[id]);
   const streetW = () => { const v = document.getElementById('f-W'); return v && v.value !== '' && +v.value > 0 ? +v.value : null; };
 
   function params(info) {
@@ -116,7 +119,7 @@
       });
       FD.onTheme(() => state.stage.draw(), 'single-stage');
       FD.views.single.leave = () => state.stage.pause();
-      if (state.running) { document.getElementById('simBtn').disabled = true; document.getElementById('simNote').textContent = 'computing…'; empty.remove(); }
+      if (state.running) { document.getElementById('simBtn').disabled = true; document.getElementById('simNote').textContent = 'computing…'; empty.remove(); if (state.partial) state.stage.setPartial(state.partial); }
       else if (state.last) { empty.remove(); state.stage.setResult(state.last.result); showResult(state.last); }
     },
   };
@@ -131,12 +134,15 @@
     if ($('stageEmpty')) $('stageEmpty').remove();
     state.stage.clear();
     $('singleOut').replaceChildren();
-    const { id } = await window.api.startSingle(P);
+    state.last = null; state.partial = null;
+    let id;
+    try { ({ id } = await window.api.startSingle(P)); }
+    catch (e) { if ($('simBtn')) $('simBtn').disabled = false; note(''); FD.toast(FD.errText(e)); return; }
     state.running = id;
     const t0 = performance.now();
     const offN = window.api.onSingleNotify((m) => {
       if (m.id !== id) return;
-      if (m.partial) { state.stage.setPartial(m.partial); note('settling the debris…'); }
+      if (m.partial) { state.partial = m.partial; if (FD.current === 'single') state.stage.setPartial(m.partial); note('settling the debris…'); }
       if (m.progress) note(`settling the debris · ${fmt(m.progress.t)} s simulated`);
     });
     const finish = () => { offN(); offD(); offE(); state.running = null; if ($('simBtn')) $('simBtn').disabled = false; };
@@ -149,7 +155,7 @@
       state.stage.setResult(m.result);
       showResult(state.last);
     });
-    const offE = window.api.onSingleError((m) => { if (m.id !== id) return; finish(); note(''); FD.toast(m.message.split('\n')[0]); });
+    const offE = window.api.onSingleError((m) => { if (m.id !== id) return; finish(); note(''); FD.toast(FD.errText(m.message)); });
   }
 
   function showResult({ result, params: P, match }) {

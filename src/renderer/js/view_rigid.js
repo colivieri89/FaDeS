@@ -94,7 +94,7 @@
     if (!w || S.running) return;
     S.running = true; S.error = null; renderButton(); renderStatus();
     try { S.result = await window.api.integrityJob('rigidChecks', { walls: w }); S.computed = true; }
-    catch (e) { S.error = String(e && e.message || e); }
+    catch (e) { S.error = FD.errText(e); }
     S.running = false; renderButton(); renderStatus(); renderResults();
     if (!S.error) FD.toast('Checks complete');
   }
@@ -106,7 +106,7 @@
       h('div', { class: 'row', style: 'margin-bottom:8px' }, h('b', {}, S.running ? 'Running' : 'Error'),
         h('span', { class: 'muted small' }, S.running ? 'the rigid phase of each wall twice (step h and h/2), the slide regime, and the two-block tests' : '')),
       S.running ? h('div', { class: 'progress indet' }, h('div', { style: 'width:30%' })) : null,
-      S.error ? h('p', { class: 'small', style: 'color:var(--critical)' }, S.error.split('\n')[0]) : null));
+      S.error ? h('p', { class: 'small', style: 'color:var(--critical)' }, S.error) : null));
   }
 
   const name = (w) => `H ${fmt(w.H, w.H % 1 ? 1 : 0)} m, t ${fmt(w.t, 2)} m`;

@@ -5,11 +5,12 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
-const { runJobs, defaultWorkers } = require('../runner/pool');
+const { runJobs, runOne, defaultWorkers } = require('../runner/pool');
 const D = require('../analyses/defaults');
 const EX = require('../analyses/examples');
 const STUDY = require('../analyses/study');
 const INTEGRITY = require('../analyses/integrity/study');
+const { checkInput } = require('../analyses/walls');
 const { parseCSV } = require('../analyses/csv');
 const { MODEL_VERSION } = require('../sim/version');
 const PKG = require('../../package.json');
@@ -60,8 +61,7 @@ ipcMain.handle('examples:rigid', () => INTEGRITY.exampleRigid());
 ipcMain.handle('integrity:job', async (e, kind, params) => {
   if (!['rigidChecks', 'integrityTrace'].includes(kind)) throw new Error(`unknown job ${kind}`);
   if (kind === 'integrityTrace') params = { cfg: params };          // a wall of a summary row (row.wall)
-  const [r] = await runJobs([{ kind, id: kind, tag: { [kind]: true }, params }], { workers: 1 }).done;
-  return r;
+  return runOne({ kind, id: kind, tag: { [kind]: true }, params });
 });
 
 ipcMain.handle('study:estimate', (e, study, options, workers) => {
@@ -75,7 +75,7 @@ ipcMain.handle('study:estimate', (e, study, options, workers) => {
 ipcMain.handle('study:start', (e, study, options, workers) => {
   const S = STUDIES[study];
   const p = S.plan(options);
-  const hash = crypto.createHash('sha1').update(JSON.stringify({ study, configs: p.configs, seeds: p.options.seeds, variability: p.options.variability || null, fts: p.options.fts, model: MODEL_VERSION })).digest('hex').slice(0, 12);
+  const hash = crypto.createHash('sha1').update(JSON.stringify({ study, configs: p.configs, seeds: p.options.seeds, variability: p.options.variability || null, fts: p.options.fts, model: MODEL_VERSION, revision: S.REVISION })).digest('hex').slice(0, 12);
   const store = path.join(resultsDir(), study, `${hash}.partial.jsonl`);
   const id = `${study}-${Date.now()}`;
   const ev = runJobs(p.jobs, { workers: workers || defaultWorkers(), store, order: p.order });
@@ -93,6 +93,9 @@ ipcMain.handle('study:start', (e, study, options, workers) => {
     running.delete(id);
     const summary = S.summarize(p, results);
     send('study:done', { id, summary, store, cancelled: results.some(r => r == null) });
+  }).catch((err) => {
+    send('study:error', { id, message: String(err && err.message || err) });
+    send('study:done', { id, summary: null, store, cancelled: true });
   });
   return { id, store, nJobs: p.jobs.length };
 });
@@ -102,6 +105,7 @@ ipcMain.handle('study:cancel', (e, id) => { const ev = running.get(id); if (ev) 
 // one wall with its motion (Single wall view); runs in a worker thread so that the window stays responsive. The run of
 // a worked example (its wall, a seed from 1 to 20, the default variability) is compared with the paper's run.
 ipcMain.handle('single:start', (e, params) => {
+  checkInput(params);
   const id = `single-${Date.now()}`;
   const ex = EX.ofParams(params);
   const P = ex ? ex.params : params;
@@ -133,7 +137,7 @@ ipcMain.handle('file:save', async (e, { defaultName, content, filters, encoding 
 });
 ipcMain.handle('shell:openPath', (e, p) => shell.openPath(p));
 ipcMain.handle('shell:openExternal', (e, url) => { if (/^https:\/\//.test(url)) shell.openExternal(url); });
-ipcMain.handle('results:clear', (e, study) => { fs.rmSync(path.join(resultsDir(), study), { recursive: true, force: true }); return true; });
+ipcMain.handle('results:clear', (e, study) => { if (!STUDIES[study]) throw new Error(`no study called ${study}`); fs.rmSync(path.join(resultsDir(), study), { recursive: true, force: true }); return true; });
 
 app.whenReady().then(() => {
   createWindow();

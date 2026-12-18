@@ -68,6 +68,8 @@
     this.draw();
   }
   Chart.prototype.update = function (spec) { this.spec = spec; this.draw(); };
+  // stops following the size of the container, before something else is shown in it
+  Chart.prototype.destroy = function () { this.ro.disconnect(); };
   Chart.prototype.draw = function () {
     const sp = this.spec, W = Math.max(320, this.el.clientWidth || 600), H = sp.height || 300;
     const M = { l: 56, r: 18, t: 12, b: 44 };
@@ -180,8 +182,9 @@
     });
   };
   // the two export buttons of a chart card
+  const withChart = (getChart, f) => { const c = getChart(); if (c) f(c); else FD.toast('There is no chart to save'); };
   FD.chartActions = (getChart, name) => FD.h('div', { class: 'chart-actions' },
-    FD.h('button', { class: 'btn ghost sm', title: 'Save as SVG (vector)', onclick: () => FD.saveText(`${name}.svg`, getChart().svgText(), 'svg') }, FD.icon('download'), 'SVG'),
-    FD.h('button', { class: 'btn ghost sm', title: 'Save as PNG', onclick: async () => FD.saveBase64(`${name}.png`, await getChart().pngBase64(), 'png') }, FD.icon('download'), 'PNG'));
+    FD.h('button', { class: 'btn ghost sm', title: 'Save as SVG (vector)', onclick: () => withChart(getChart, (c) => FD.saveText(`${name}.svg`, c.svgText(), 'svg')) }, FD.icon('download'), 'SVG'),
+    FD.h('button', { class: 'btn ghost sm', title: 'Save as PNG', onclick: () => withChart(getChart, async (c) => FD.saveBase64(`${name}.png`, await c.pngBase64(), 'png')) }, FD.icon('download'), 'PNG'));
   FD.Chart = Chart;
 })(window.FD);

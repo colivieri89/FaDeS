@@ -19,9 +19,9 @@ window.FD.views = {};
   const fmtSigned = (v, d = 2) => (v == null || !Number.isFinite(v)) ? '–' : (v > 0 ? '+' : v < 0 ? '−' : '') + fmt(Math.abs(v), d);
   function duration(s) {
     if (s == null || !Number.isFinite(s)) return '–';
-    if (s < 60) return `${Math.max(1, Math.round(s))} s`;
-    if (s < 3600) return `${Math.round(s / 60)} min`;
-    const hh = Math.floor(s / 3600), mm = Math.round((s % 3600) / 60);
+    if (s < 59.5) return `${Math.max(1, Math.round(s))} s`;
+    const m = Math.round(s / 60), hh = Math.floor(m / 60), mm = m % 60;
+    if (!hh) return `${m} min`;
     return mm ? `${hh} h ${mm} min` : `${hh} h`;
   }
   const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -51,7 +51,7 @@ window.FD.views = {};
     clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 3200);
   }
   function toCSV(rows, cols) {
-    const q = (v) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+    const q = (v) => { const s = v == null || (typeof v === 'number' && !Number.isFinite(v)) ? '' : String(v); return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
     return cols.map(c => q(c.label)).join(',') + '\n' + rows.map(r => cols.map(c => q(c.csv ? c.csv(r) : c.get(r))).join(',')).join('\n') + '\n';
   }
   async function saveText(name, content, kind) {
@@ -73,35 +73,22 @@ window.FD.views = {};
   function parseSeeds(text) {
     const out = new Set();
     for (const part of String(text).split(',').map(x => x.trim()).filter(Boolean)) {
-      const m = part.match(/^(\d+)\s*-\s*(\d+)$/);
-      if (m) { if (+m[2] - +m[1] > 1000) throw new Error('at most 1000 seeds'); for (let i = +m[1]; i <= +m[2]; i++) out.add(i); }
-      else if (/^\d+$/.test(part)) out.add(+part);
-      else throw new Error(`not a seed list: ${text}`);
+      const m = part.match(/^(\d+)\s*-\s*(\d+)$/), a = m ? +m[1] : /^\d+$/.test(part) ? +part : NaN, b = m ? +m[2] : a;
+      if (!(a >= 1 && a <= b && b <= 4294967295)) throw new Error(`not a seed list: ${text} (integers from 1, or ranges such as 1-20)`);
+      if (b - a >= 1000) throw new Error('at most 1000 seeds');
+      for (let i = a; i <= b; i++) out.add(i);
     }
     if (!out.size) throw new Error('no seeds given');
     return [...out].sort((a, b) => a - b);
   }
-  // CSV with a header row (comma or semicolon separated, quotes as in RFC 4180) -> array of objects
-  function parseCSV(text) {
-    text = text.replace(/^\uFEFF/, '');
-    const first = text.split(/\r?\n/, 1)[0], sep = (first.match(/;/g) || []).length > (first.match(/,/g) || []).length ? ';' : ',';
-    const rows = []; let row = [], cell = '', q = false;
-    for (let i = 0; i < text.length; i++) {
-      const ch = text[i];
-      if (q) { if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; }
-      else if (ch === '"') q = true;
-      else if (ch === sep) { row.push(cell); cell = ''; }
-      else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); cell = ''; if (row.some(c => c.trim() !== '')) rows.push(row); row = []; }
-      else cell += ch;
-    }
-    row.push(cell); if (row.some(c => c.trim() !== '')) rows.push(row);
-    const head = (rows.shift() || []).map(c => c.trim());
-    return rows.map(r => Object.fromEntries(head.map((k, i) => [k, (r[i] || '').trim()])));
-  }
+  // the text of an error, without the prefixes of the bridge to the main process and of the job that failed
+  const errText = (e) => String(e && e.message || e).split('\n')[0].replace(/^Error invoking remote method '[^']+': /, '').replace(/^(Error: |\{[^}]*\}: )+/, '');
+  // the number written in a field; an empty or invalid field is an error, not a zero
+  const number = (v, what) => { const x = String(v ?? '').trim() === '' ? NaN : Number(v); if (!Number.isFinite(x)) throw new Error(`give a value for ${what}`); return x; };
   // theme listeners: one per key, cleared when the view changes
   const themeCbs = new Map();
   const onTheme = (cb, key) => themeCbs.set(key || Symbol('theme'), cb);
   const themeChanged = () => { for (const cb of themeCbs.values()) cb(); };
   const clearTheme = () => themeCbs.clear();
-  Object.assign(FD, { h, fmt, fmtSigned, duration, css, icon, toast, toCSV, saveText, saveBase64, table, parseSeeds, parseCSV, onTheme, themeChanged, clearTheme });
+  Object.assign(FD, { h, fmt, fmtSigned, duration, css, icon, toast, toCSV, saveText, saveBase64, table, parseSeeds, errText, number, onTheme, themeChanged, clearTheme });
 })(window.FD);

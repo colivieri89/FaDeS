@@ -4,13 +4,14 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { runJobs, defaultWorkers } = require('../runner/pool');
+const { runJobs, runOne, defaultWorkers } = require('../runner/pool');
 const D = require('../analyses/defaults');
 const EX = require('../analyses/examples');
 const STUDY = require('../analyses/study');
+const { checkInput } = require('../analyses/walls');
 const INTEGRITY = require('../analyses/integrity/study');
 const { parseCSV } = require('../analyses/csv');
-const { parseSeeds } = require('../analyses/stats');
+const { parseSeeds, isSeed } = require('../analyses/stats');
 const { MODEL_VERSION } = require('../sim/version');
 
 const HELP = `FaDeS (Façade Debris Simulator), command line
@@ -20,7 +21,7 @@ const HELP = `FaDeS (Façade Debris Simulator), command line
       walls: --walls walls.csv                  one wall per row (template: examples/walls_template.csv)
          or  --H 6,9,12 --t 0.45,0.60 [wall]    every combination of the heights and thicknesses
          or  --examples [ID,...]                worked examples (all of them if no ID is given)
-      --seeds 1-20           seeds (list or ranges)
+      --seeds 1-20           seeds (list or ranges, from 1)
       --W 6                  street width [m]: width left free, seeds whose debris reaches W, heap height at W
   node src/cli/cli.js integrity [walls] [options]   integrity of the falling panel (Sect. 4), total collapse
       walls: --examples [ID,...] (default: the examples in total collapse), --H 6,9 --t 0.45,0.60 [wall],
@@ -35,7 +36,8 @@ const HELP = `FaDeS (Façade Debris Simulator), command line
   wall (the default values when not given)
       --H 10 --t 0.60        height and thickness [m]
       --mechanism total|partial  --Hr 4 or --Hr-ratio 0.333   overturning part of a partial collapse
-      --bx 0.15 --by 0.15    block size [m]           --diatones 2   spacing of the diatone courses [m], 0 = none
+      --bx 0.15 --by 0.15    block size [m]           --diatones 2   spacing of the diatone courses [m], 0 = none,
+                             otherwise at least 0.20
       --mu 0.75 --muG 0.75   friction, block-block and block-street
       --e 0.02 --rho 1900    restitution, density [kg/m3]
   variability (default: that of the paper)
@@ -50,15 +52,44 @@ const HELP = `FaDeS (Façade Debris Simulator), command line
                              with Node.js 24 this reproduces the paper's runs of the examples bit for bit
 `;
 
+// the options of each command; an option that the command does not have is an error, so that a misspelt one is never
+// replaced by a default value without notice
+const WALL_OPTIONS = ['mechanism', 'Hr', 'Hr-ratio', 'bx', 'by', 'diatones', 'mu', 'muG', 'e', 'rho'];
+const COMMON = ['workers', 'out', 'native-math', 'help'], VARIABILITY = ['nominal', 'sd-theta', 'sd-block', 'sd-mu'];
+const OPTIONS = {
+  run: ['H', 't', 'W', 'example', 'seed', ...WALL_OPTIONS, ...VARIABILITY, ...COMMON],
+  study: ['H', 't', 'W', 'walls', 'examples', 'seeds', ...WALL_OPTIONS, ...VARIABILITY, ...COMMON],
+  integrity: ['H', 't', 'W', 'walls', 'examples', 'ft', 'stored', ...WALL_OPTIONS, ...COMMON],
+  rigid: ['H', 't', 'mu', ...COMMON],
+  examples: COMMON,
+};
+const FLAGS = ['nominal', 'stored', 'native-math', 'help'];            // options without a value
+// --name value or --name=value; the value of --examples can be left out
 function args(argv) {
   const o = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith('--')) { o._.push(a); continue; }
-    const k = a.slice(2);
-    if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) o[k] = argv[++i]; else o[k] = true;
+    const eq = a.indexOf('='), k = eq > 0 ? a.slice(2, eq) : a.slice(2);
+    if (FLAGS.includes(k)) { if (eq > 0) throw new Error(`--${k} takes no value`); o[k] = true; continue; }
+    if (eq > 0) o[k] = a.slice(eq + 1);
+    else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) o[k] = argv[++i];
+    else o[k] = true;
+    if (o[k] === '' || (o[k] === true && k !== 'examples')) throw new Error(`--${k} needs a value`);
   }
   return o;
+}
+function checkOptions(cmd, o) {
+  const bad = Object.keys(o).filter(k => k !== '_' && !OPTIONS[cmd].includes(k));
+  if (bad.length) throw new Error(`${cmd} has no option ${bad.map(k => `--${k}`).join(', ')}; see --help`);
+  if (o._.length > 1) throw new Error(`not understood: ${o._.slice(1).join(' ')}; see --help`);
+}
+const number = (o, k) => { const x = Number(o[k]); if (!Number.isFinite(x)) throw new Error(`--${k}: '${o[k]}' is not a number`); return x; };
+const workersOf = (o) => { if (o.workers == null) return defaultWorkers(); const n = number(o, 'workers'); if (!(Number.isInteger(n) && n >= 1)) throw new Error('--workers must be an integer from 1'); return n; };
+// the options of a wall describe the walls of a grid; those of a CSV file and the examples have their own
+function checkGridOptions(o) {
+  const given = WALL_OPTIONS.filter(k => o[k] != null);
+  if (o.H == null && o.t == null && given.length) throw new Error(`${given.map(k => `--${k}`).join(', ')}: only for a grid of walls (--H and --t)`);
 }
 const list = (s, f = Number) => String(s).split(',').map(x => f(x.trim()));
 const f = (v, d = 4) => Number.isFinite(v) ? v.toFixed(d) : '-';
@@ -70,19 +101,18 @@ function progressLine(p) {
 
 // the wall described by the options (the default values for what is not given)
 function wallSpec(o) {
-  const num = (k) => { if (o[k] == null) return undefined; const x = Number(o[k]); if (!Number.isFinite(x)) throw new Error(`--${k}: not a number`); return x; };
   const s = { mechanism: o.mechanism || 'total' };
   for (const [opt, key] of [['bx', 'bx'], ['by', 'by'], ['diatones', 'diatoneStep'], ['mu', 'mu'], ['muG', 'muG'], ['e', 'e'], ['rho', 'rho'], ['Hr', 'Hr'], ['Hr-ratio', 'HrRatio'], ['W', 'W']]) {
-    const v = num(opt); if (v !== undefined) s[key] = v;
+    if (o[opt] != null) s[key] = number(o, opt);
   }
   return s;
 }
 function variabilityOf(o) {
   if (o.nominal) return STUDY.NOMINAL;
   const v = Object.assign({}, D.VARIABILITY);
-  if (o['sd-theta'] != null) v.sdThetaDeg = +o['sd-theta'];
-  if (o['sd-block'] != null) v.sdBlockRel = +o['sd-block'] / 100;
-  if (o['sd-mu'] != null) v.sdMuRel = +o['sd-mu'] / 100;
+  if (o['sd-theta'] != null) v.sdThetaDeg = number(o, 'sd-theta');
+  if (o['sd-block'] != null) v.sdBlockRel = number(o, 'sd-block') / 100;
+  if (o['sd-mu'] != null) v.sdMuRel = number(o, 'sd-mu') / 100;
   return v;
 }
 
@@ -94,18 +124,23 @@ async function single(o) {
   if (o.example) {
     const sp = wallSpec(o);                                // options given with --example change its wall
     if (!o.mechanism) delete sp.mechanism;
-    w = STUDY.wall(Object.assign(EX.wallOf(example(o.example)), sp));
+    for (const k of ['H', 't']) if (o[k] != null) sp[k] = number(o, k);
+    const base = EX.wallOf(example(o.example));
+    if (sp.HrRatio != null) base.Hr = null;               // Hr from the ratio, not from the example
+    w = STUDY.wall(Object.assign(base, sp));
   }
   else {
-    const spec = Object.assign(wallSpec(o), { id: 'wall', H: o.H != null ? +o.H : 10, t: o.t != null ? +o.t : 0.6 });
+    const spec = Object.assign(wallSpec(o), { id: 'wall', H: o.H != null ? number(o, 'H') : 10, t: o.t != null ? number(o, 't') : 0.6 });
     if (spec.mechanism === 'partial' && spec.Hr == null && spec.HrRatio == null) spec.HrRatio = 2 / 3;
     w = STUDY.wall(spec);
   }
-  const seed = o.seed != null ? +o.seed : 1;
+  const seed = o.seed != null ? number(o, 'seed') : 1;
+  if (!isSeed(seed)) throw new Error('--seed must be an integer from 1');
   const P = STUDY.wallParams(w, seed, variabilityOf(o));
+  checkInput(P);
   const ex = EX.ofParams(P);
   const job = { kind: 'run', id: 'single', tag: { single: true }, params: ex ? ex.params : P };
-  const [r] = await runJobs([job], { workers: 1, nativeMath: !!o['native-math'] }).done;
+  const r = await runOne(job, { nativeMath: !!o['native-math'] });
   console.log(`P95 by mass ${r.p.p95.mass} m (${f(r.p.p95.mass / P.H, 4)} H), Lmax ${r.Lmax} m (${f(r.Lmax / P.H, 4)} H)`);
   console.log(`${r.nBlocks} blocks, ${r.stop === 'rest' ? `at rest after ${f(r.tStop, 2)} s` : 'stopped at the 60 s cap'}; rotation at impact ${f(r.rigid.thetaBreak, 2)} deg; run time ${f(r.runtime_s, 1)} s`);
   if (w.W != null) console.log(`street width ${w.W} m: ${r.p.p95.mass >= w.W ? 'P95 reaches it' : `${f(w.W - r.p.p95.mass, 3)} m free beyond P95`}${r.Lmax >= w.W ? ', the farthest block reaches it' : ''}; heap ${f(STUDY.heightAt(r.profile, w.W), 3)} m high at W`);
@@ -131,7 +166,8 @@ function printStudy(s) {
 }
 
 async function study(o) {
-  const options = { seeds: o.seeds ? parseSeeds(o.seeds) : D.SEEDS, variability: variabilityOf(o), W: o.W != null ? +o.W : null };
+  const options = { seeds: o.seeds ? parseSeeds(o.seeds) : D.SEEDS, variability: variabilityOf(o), W: o.W != null ? number(o, 'W') : null };
+  checkGridOptions(o);
   if (o.nominal) options.seeds = [options.seeds[0]];
   const spec = wallSpec(o); delete spec.W;
   if (o.walls) options.walls = STUDY.wallsFromRows(parseCSV(fs.readFileSync(o.walls, 'utf8')));
@@ -146,15 +182,17 @@ async function study(o) {
   const native = !!o['native-math'];
   const hash = crypto.createHash('sha1').update(JSON.stringify({ configs: p.configs, seeds: p.options.seeds, variability: p.options.variability, model: MODEL_VERSION, native })).digest('hex').slice(0, 12);
   const store = path.join(out, `study_${hash}.partial.jsonl`);
-  const workers = +(o.workers || defaultWorkers());
+  const workers = workersOf(o);
   const est = STUDY.estimate(p).cpu_s / workers;
   console.error(`${p.configs.length} wall${p.configs.length === 1 ? '' : 's'} × ${p.options.seeds.length} seed${p.options.seeds.length === 1 ? '' : 's'}, ${workers} parallel runs${native ? ', native Math' : ''}, roughly ${est < 120 ? `${Math.ceil(est)} s` : `${Math.ceil(est / 60)} min`}; runs stored in ${store}`);
   const ev = runJobs(p.jobs, { workers, store, order: p.order, nativeMath: native });
   ev.on('progress', progressLine);
-  ev.on('error', (e) => console.error('\n' + (e.stack || e)));
+  let failed = null;
+  ev.on('error', (e) => { failed = e; });
   process.on('SIGINT', () => { console.error('\nstopping; the finished runs are stored and will be reused'); ev.cancel(); });
   const results = await ev.done;
   process.stderr.write('\n');
+  if (failed) { console.error('stopped by an error, no summary written; the finished runs are stored and will be reused'); throw failed; }
   const s = STUDY.summarize(p, results);
   printStudy(s);
   fs.writeFileSync(path.join(out, `study_${hash}.summary.json`), JSON.stringify(s, null, 1));
@@ -182,6 +220,7 @@ function printIntegrity(s) {
 
 async function integrity(o) {
   if (o.stored) { printIntegrity(INTEGRITY.exampleSummary()); return; }
+  checkGridOptions(o);
   const options = { examples: [], walls: [], fts: o.ft != null ? list(o.ft) : undefined };
   const spec = wallSpec(o); delete spec.W; delete spec.e; delete spec.Hr; delete spec.HrRatio;
   if (spec.mechanism !== 'total') throw new Error('the integrity analysis is for total collapse');
@@ -196,17 +235,19 @@ async function integrity(o) {
   const skipped = options.walls.filter(w => w.mechanism !== 'total').length;
   const out = path.resolve(o.out || 'results');
   const native = !!o['native-math'];
-  const hash = crypto.createHash('sha1').update(JSON.stringify({ configs: p.configs, fts: p.options.fts, model: MODEL_VERSION, native })).digest('hex').slice(0, 12);
+  const hash = crypto.createHash('sha1').update(JSON.stringify({ configs: p.configs, fts: p.options.fts, model: MODEL_VERSION, revision: INTEGRITY.REVISION, native })).digest('hex').slice(0, 12);
   const store = path.join(out, `integrity_${hash}.partial.jsonl`);
-  const workers = +(o.workers || defaultWorkers());
+  const workers = workersOf(o);
   const est = INTEGRITY.estimate(p, workers).wall_s;
   console.error(`${p.configs.length} wall${p.configs.length === 1 ? '' : 's'}${skipped ? ` (${skipped} partial collapse${skipped === 1 ? '' : 's'} left out)` : ''}, tensile strengths ${p.options.fts.join(', ') || 'none'} MPa, ${workers} parallel runs${native ? ', native Math' : ''}, roughly ${est < 120 ? `${Math.ceil(est)} s` : `${Math.ceil(est / 60)} min`}; results stored in ${store}`);
   const ev = runJobs(p.jobs, { workers, store, order: p.order, nativeMath: native });
   ev.on('progress', progressLine);
-  ev.on('error', (e) => console.error('\n' + (e.stack || e)));
+  let failed = null;
+  ev.on('error', (e) => { failed = e; });
   process.on('SIGINT', () => { console.error('\nstopping; the finished walls are stored and will be reused'); ev.cancel(); });
   const results = await ev.done;
   process.stderr.write('\n');
+  if (failed) { console.error('stopped by an error, no summary written; the finished runs are stored and will be reused'); throw failed; }
   const s = INTEGRITY.summarize(p, results);
   printIntegrity(s);
   const T = s.totals;
@@ -220,11 +261,12 @@ async function integrity(o) {
 async function rigid(o) {
   const params = {};
   if (o.H != null || o.t != null) {
+    if (o.H == null || o.t == null) throw new Error('give both --H and --t, one thickness for each height');
     const H = list(o.H), t = list(o.t);
     if (H.length !== t.length) throw new Error('--H and --t: one thickness for each height');
-    params.walls = H.map((h, i) => ({ H: h, t: t[i], mu: o.mu != null ? +o.mu : undefined }));
-  }
-  const [r] = await runJobs([{ kind: 'rigidChecks', id: 'rigid', tag: { rigidChecks: true }, params }], { workers: 1, nativeMath: !!o['native-math'] }).done;
+    params.walls = H.map((h, i) => ({ H: h, t: t[i], mu: o.mu != null ? number(o, 'mu') : undefined }));
+  } else if (o.mu != null) throw new Error('--mu: only with --H and --t');
+  const r = await runOne({ kind: 'rigidChecks', id: 'rigid', tag: { rigidChecks: true }, params }, { nativeMath: !!o['native-math'] });
   const e = (x) => x == null ? '-' : Number(x).toExponential(1);
   const rows = r.walls.map(w => [f(w.H, 2), f(w.t, 2), f(w.tOverH, 3), f(w.mu, 2), f(w.slipCode, 3), f(w.slipClosedForm, 3), e(Math.abs(w.diff)), e(w.drift), e(w.landing), w.slides ? e(w.slideResidual) : '-', w.example || '']);
   const head = ['H m', 't m', 't/H', 'mu', 'slip deg', 'closed form', 'difference', 'energy drift', 'landing h/2', 'slide residual', 'example'];
@@ -263,6 +305,7 @@ async function main() {
   const o = args(process.argv.slice(2));
   const cmd = o._[0];
   if (!cmd || o.help || cmd === 'help') { console.log(HELP); return; }
+  if (OPTIONS[cmd]) checkOptions(cmd, o);
   if (cmd === 'examples') return examples();
   if (cmd === 'run') return single(o);
   if (cmd === 'study') return study(o);
@@ -270,4 +313,4 @@ async function main() {
   if (cmd === 'rigid') return rigid(o);
   console.error(`unknown command ${cmd}\n`); console.log(HELP); process.exitCode = 2;
 }
-main().catch((e) => { console.error(e.stack || e); process.exitCode = 1; });
+main().catch((e) => { console.error(process.env.DEBUG ? e.stack : String(e && e.message || e).split('\n')[0]); process.exitCode = 1; });

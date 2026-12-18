@@ -10,7 +10,7 @@
     grid: { heightsText: '6, 9, 12', thicknessesText: '0.45, 0.60', bx: 0.15, by: 0.15, diatoneStep: 2, mu: null, muG: null, rho: null },
     csv: { walls: [], name: '', nPartial: 0 }, ftText: '0.04, 0.10',
     workers: null, paper: null, summary: null, computed: false, running: null, progress: null, error: null, cancelled: false,
-    traceId: null, traces: new Map(), tracing: null, traceError: null,
+    traceId: null, traceKey: null, traces: new Map(), tracing: new Map(),
   };
   let els = {}, info = null;
 
@@ -23,8 +23,9 @@
     const o = { fts: numList(S.ftText, 'Tensile strengths', true), examples: [], walls: [] };
     if (S.source === 'grid') {
       const g = S.grid, pp = info.materials;
-      o.grid = { heights: numList(g.heightsText, 'Heights'), thicknesses: numList(g.thicknessesText, 'Thicknesses'), bx: +g.bx, by: +g.by,
-        diatoneStep: +g.diatoneStep, mu: +(g.mu ?? pp.mu), muG: +(g.muG ?? pp.muG), rho: +(g.rho ?? pp.rho) };
+      o.grid = { heights: numList(g.heightsText, 'Heights'), thicknesses: numList(g.thicknessesText, 'Thicknesses'),
+        bx: FD.number(g.bx, 'the block width bx'), by: FD.number(g.by, 'the block height by'), diatoneStep: FD.number(g.diatoneStep, 'the spacing of the diatone courses (0 = none)'),
+        mu: FD.number(g.mu ?? pp.mu, 'the friction μ'), muG: FD.number(g.muG ?? pp.muG, 'the friction μg'), rho: FD.number(g.rho ?? pp.rho, 'the density ρ') };
     } else if (S.source === 'csv') {
       if (!S.csv.walls.length) throw new Error('load a CSV file of walls first');
       o.walls = S.csv.walls;
@@ -153,7 +154,7 @@
       if (!S.csv.walls.length) throw new Error('no wall in total collapse');
       els.csvLab.textContent = csvLabel();
       refreshEstimate();
-    } catch (e) { FD.toast(`Could not read ${f.name}: ${String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`); }
+    } catch (e) { FD.toast(`Could not read ${f.name}: ${FD.errText(e)}`); }
   }
 
   async function refreshEstimate() {
@@ -166,22 +167,24 @@
       const est = await window.api.estimate('integrity', o, S.workers);
       els.runBtn.disabled = false;
       els.estimate.textContent = `${est.nConfigs} wall${est.nConfigs === 1 ? '' : 's'}, ${o.fts.length ? `tensile strengths ${o.fts.join(', ')} MPa` : 'no tensile strength only'} · about ${FD.duration(est.wall_s)} with ${S.workers} parallel runs (on an Apple M4; less if some walls are already stored)`;
-    } catch (e) { els.estimate.textContent = String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''); els.runBtn.disabled = !S.running; }
+    } catch (e) { els.estimate.textContent = FD.errText(e); els.runBtn.disabled = !S.running; }
   }
 
   async function start() {
     let opts;
     try { opts = studyOptions(); } catch (e) { FD.toast(e.message); return; }
-    S.error = null; S.progress = { done: 0, total: 0 };
-    const { id } = await window.api.startStudy('integrity', opts, S.workers);
-    S.running = id;
+    if (S.running || S.starting) return;
+    S.starting = true;
+    let id;
+    try { ({ id } = await window.api.startStudy('integrity', opts, S.workers)); } catch (e) { FD.toast(FD.errText(e)); return; } finally { S.starting = false; }
+    S.error = null; S.progress = { done: 0, total: 0 }; S.running = id;
     const offP = window.api.onStudyProgress((m) => { if (m.id !== id) return; S.progress = m; renderStatus(); });
     const offS = window.api.onStudyPartial((m) => { if (m.id !== id) return; S.summary = m.summary; S.computed = true; renderResults(); });
     const offE = window.api.onStudyError((m) => { if (m.id !== id) return; S.error = m.message; renderStatus(); });
     const offD = window.api.onStudyDone((m) => {
       if (m.id !== id) return;
       offP(); offS(); offE(); offD();
-      S.running = null; S.summary = m.summary; S.computed = true; S.cancelled = m.cancelled;
+      S.running = null; S.cancelled = m.cancelled; if (m.summary) { S.summary = m.summary; S.computed = true; }
       refreshEstimate(); renderStatus(); renderResults();
       FD.toast(m.cancelled ? 'Analysis stopped; the walls done so far are stored and will be reused' : 'Analysis complete');
     });
@@ -203,7 +206,7 @@
     els.status.replaceChildren(h('div', { class: 'card', style: 'margin-top:16px' },
       h('div', { class: 'row', style: 'margin-bottom:8px' }, h('b', {}, S.running ? 'Running' : S.cancelled ? 'Stopped' : 'Done'), h('span', { class: 'muted small' }, parts.join(' · '))),
       h('div', { class: 'progress' + (S.running && !(p && p.total) ? ' indet' : '') }, h('div', { style: `width:${(pct * 100).toFixed(1)}%` })),
-      S.error ? h('p', { class: 'small', style: 'color:var(--critical)' }, S.error.split('\n')[0]) : null));
+      S.error ? h('p', { class: 'small', style: 'color:var(--critical)' }, FD.errText(S.error)) : null));
   }
 
   // ------------------------------------------------------------------ results
@@ -218,7 +221,7 @@
     const sm = S.summary, T = sm.totals, R = sm.rows, keys = sm.keys;
     const tiles = [
       FD.tile('Walls', String(T.n), `${T.nHinge} hinge before landing with no tensile strength` + (T.nNoImpact ? `; ${T.nNoImpact} without an impact (left out)` : '')),
-      FD.tile('First hinge', rng(T.thetaRange, 1, '°'), `s/H ${rng(T.sRange)}; ${T.allInnerFace ? 'always at the inner face' : 'inner or street face'}`),
+      FD.tile('First hinge', rng(T.thetaRange, 1, '°'), T.nHinge ? `s/H ${rng(T.sRange)}; ${T.allInnerFace ? 'always at the inner face' : 'inner or street face'}` : 'no wall hinges before landing'),
       FD.tile('Lower block at its limit', `${T.nLower} of ${T.nHinge}`, T.nLower ? `${rng(T.lowerMsRange.map(x => x), 1)} ms after the first hinge` + (T.nLowerSlide ? `; the joint slides first in ${T.nLowerSlide}` : '') : (T.nLowerSlide ? `the joint slides first in ${T.nLowerSlide}` : '')),
       FD.tile('Upper block alone, second hinge', `${T.nUpper} of ${T.nHinge}`, (T.nUpper ? `s/H ${rng(T.upperSRange)}, ${rng(T.upperTRange)} s after the first` : '') + (T.nUpperSlide ? `${T.nUpper ? '; ' : ''}the joint slides in ${T.nUpperSlide}` : '')),
       FD.tile('A bed joint slides first', String(T.nSlideFirst), T.nSlideFirst ? `${rng(T.slideLeadRange)}° before the first hinge` : 'in no wall'),
@@ -240,20 +243,27 @@
     const prev = S.traceId && ok.some(r => r.id === S.traceId) ? S.traceId : (ok[0] || {}).id;
     els.traceSel.replaceChildren(...ok.map(r => h('option', { value: r.id, selected: r.id === prev ? true : null }, `${r.example ? exTitle(r.example) : r.id}  (t/H ${fmt(r.t / r.H, 3)})`)));
     els.traceSel.disabled = !ok.length;
-    if (!ok.length) { els.traceNote.textContent = 'no wall whose lower block reaches its limit'; return; }
-    if (prev !== S.traceId || !els.ca) drawTrace(prev);
+    if (!ok.length) {
+      els.traceNote.textContent = 'no wall whose lower block reaches its limit';
+      S.traceKey = null; els.legenda.replaceChildren();
+      if (els.ca) { els.ca.destroy(); els.ca = null; els.boxa.replaceChildren(); }       // not the drawing of an earlier study
+      return;
+    }
+    // two studies can give the same name to different walls: the drawing follows the wall, not its name
+    if (prev !== S.traceId || !els.ca || JSON.stringify(traceWall(prev)) !== S.traceKey) drawTrace(prev);
   }
   const traceWall = (id) => S.summary.rows.find(x => x.id === id).wall;
   async function drawTrace(id) {
     if (!id) return;
     S.traceId = id;
-    const wall = traceWall(id), key = JSON.stringify(wall);
+    const wall = traceWall(id), key = S.traceKey = JSON.stringify(wall);
     if (!S.traces.has(key)) {
       els.traceNote.textContent = 'computing… (about 15 s)';
-      const tok = S.tracing = key;
-      try { S.traces.set(key, await window.api.integrityJob('integrityTrace', wall)); }
-      catch (e) { if (S.tracing === tok) els.traceNote.textContent = String(e.message || e).split('\n')[0]; return; }
-      if (S.tracing !== tok || S.traceId !== id) return;
+      // one computation per wall, however many times the results are drawn while it runs
+      if (!S.tracing.has(key)) S.tracing.set(key, window.api.integrityJob('integrityTrace', wall).finally(() => S.tracing.delete(key)));
+      try { S.traces.set(key, await S.tracing.get(key)); }
+      catch (e) { if (S.traceKey === key) els.traceNote.textContent = FD.errText(e); return; }
+      if (S.traceKey !== key) return;
     }
     const c = S.traces.get(key);
     if (!c.ok) { els.traceNote.textContent = c.reason; return; }

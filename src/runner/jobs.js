@@ -29,6 +29,7 @@ function breakupRecord(job) {
   const { P, rng } = perturbedParams(P0);
   const geom = wallGeometry(P);
   const rigid = solveRigidPhaseWithBreakup(P, geom);
+  if (!rigid.ok) throw new Error('the rigid phase did not reach an impact: ' + rigid.reason);
   const blocks = breakup(blockLayout(P, rng), rigid.state, P);
   const m = measures(blocks, blocks).summary;
   return { tag: job.tag, id: job.id, nBlocks: blocks.length, thetaBreak: rigid.theta_deg, p95mBreak: m.percentiles.p95.mass,

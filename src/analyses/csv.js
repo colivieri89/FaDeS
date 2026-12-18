@@ -1,5 +1,5 @@
-// CSV with a header row (comma or semicolon separated, quotes as in RFC 4180) -> array of objects; and the
-// documented walls read from it (columns id, mechanism, H_m, t_m, Hr_m).
+// CSV with a header row (comma or semicolon separated, quotes as in RFC 4180) -> array of objects, and the lines of the
+// CSV files written by the analyses.
 'use strict';
 function parseCSV(text) {
   text = text.replace(/^﻿/, '');
@@ -25,14 +25,7 @@ function parseCSV(text) {
   return rows.map(r => Object.fromEntries(head.map((k, i) => [k, (r[i] || '').trim()])));
 }
 
-function readCases(text) {
-  const rows = parseCSV(text);
-  const miss = ['id', 'mechanism', 'H_m', 't_m'].filter(k => rows.length && !(k in rows[0]));
-  if (miss.length) throw new Error(`missing columns: ${miss.join(', ')}`);
-  return rows.filter(r => r.id !== '').map(r => {
-    const c = { id: String(r.id), mechanism: r.mechanism, H_m: +r.H_m, t_m: +r.t_m, Hr_m: r.Hr_m ? +r.Hr_m : null };
-    if (!(c.H_m > 0 && c.t_m > 0) || !['T', 'P', 'P1', 'P2'].includes(c.mechanism)) throw new Error(`wall ${c.id}: H_m and t_m must be positive, mechanism T, P, P1 or P2`);
-    return c;
-  });
-}
-module.exports = { parseCSV, readCases };
+// one line of a CSV file: cells with a comma, a quote or a line break are quoted; empty for missing and non-finite values
+const cell = (x) => { const t = x == null || (typeof x === 'number' && !Number.isFinite(x)) ? '' : String(x); return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+const csvLine = (cells) => cells.map(cell).join(',');
+module.exports = { parseCSV, csvLine };

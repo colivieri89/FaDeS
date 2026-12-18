@@ -9,7 +9,8 @@
 const D = require('./defaults');
 const W = require('./walls');
 const EX = require('./examples');
-const { median, range } = require('./stats');
+const { median, range, isSeed } = require('./stats');
+const { csvLine } = require('./csv');
 
 const { WALL_DEFAULTS, wall, grid, wallParams, wallsFromRows } = W;
 const NOMINAL = D.NOMINAL;
@@ -34,8 +35,13 @@ function plan(options = {}) {
   const configs = wallsOf(o);
   if (!configs.length) throw new Error('the study has no walls');
   if (!o.seeds.length) throw new Error('the study has no seeds');
+  if (!o.seeds.every(isSeed)) throw new Error('the seeds must be integers from 1');
   const ids = new Set();
-  for (const w of configs) { if (ids.has(w.id)) throw new Error(`two walls are called ${w.id}`); ids.add(w.id); }
+  for (const w of configs) {
+    if (ids.has(w.id)) throw new Error(`two walls are called ${w.id}`);
+    ids.add(w.id);
+    try { W.checkInput(wallParams(w, o.seeds[0], o.variability)); } catch (e) { throw new Error(`wall ${w.id}: ${e.message}`); }
+  }
   const jobs = [];
   for (const w of configs) for (const seed of o.seeds) {
     const P = wallParams(w, seed, o.variability), ex = EX.ofParams(P);
@@ -99,23 +105,27 @@ function summarize(p, results) {
         nP95Reach: P95.filter(x => x >= w.W).length, nLmaxReach: L.filter(x => x >= w.W).length,
         heapAtW: median(rest.map(r => heightAt(r.profile, w.W))) };
     }
-    // the paper's runs, where the wall is a worked example run with the default variability
-    const pj = p.jobs.find(j => j.id === w.id && j.kind === 'run');
-    if (pj && pj.example && !p.stored) {
+    // the paper's runs, where the wall is a worked example run with the default variability; the medians compared are
+    // those of the seeds that both have (own: the program's)
+    const pj = p.jobs.find(j => j.id === w.id && j.example);
+    if (pj && !p.stored) {
+      const both = [];
       for (const r of rest) {
         const q = EX.run(pj.example, r.tag.seed);
         if (!q) continue;
         nCompared++;
+        if (q.stop === 'rest') both.push([q, r]);
         if (q.p95m === r.p.p95.mass && q.Lmax === r.Lmax && q.nBlocks === r.nBlocks) nIdentical++;
         maxDp95 = Math.max(maxDp95, Math.abs(pct(r.p.p95.mass, q.p95m)));
         maxDL = Math.max(maxDL, Math.abs(pct(r.Lmax, q.Lmax)));
       }
-      const refs = p.options.seeds.map(s => EX.run(pj.example, s)).filter(q => q && q.stop === 'rest');
+      const refs = both.map(([q]) => q), own = both.map(([, r]) => r);
       const pairs = refs.filter(q => q.p95mBreak != null);
       if (refs.length) row.paper = { example: pj.example, nSeeds: refs.length, p95: median(refs.map(q => q.p95m)), Lmax: median(refs.map(q => q.Lmax)),
+        own: { p95: median(own.map(r => r.p.p95.mass)), Lmax: median(own.map(r => r.Lmax)) },
         p95Break: pairs.length ? median(pairs.map(q => q.p95mBreak)) : NaN, inc: pairs.length ? median(pairs.map(q => q.p95m - q.p95mBreak)) : NaN };
     }
-    if (pj && pj.example) row.example = pj.example;
+    if (pj) row.example = pj.example;
     rows.push(row);
   }
   const inc = rows.map(r => r.inc_H).filter(Number.isFinite);
@@ -131,11 +141,10 @@ const CSV_COLS = ['id', 'mechanism', 'H', 'Hr', 't', 'bx', 'by', 'diatoneStep', 
   'p95Break', 'p95', 'p95_min', 'p95_max', 'inc', 'p50', 'p80', 'p90', 'p99', 'Lmax', 'Lmax_min', 'Lmax_max',
   'W', 'free_median', 'free_min', 'seeds_P95_reach_W', 'seeds_Lmax_reach_W', 'heap_height_at_W', 'example', 'paper_p95', 'paper_Lmax'];
 function toCSV(s) {
-  const v = (x) => x == null || (typeof x === 'number' && !Number.isFinite(x)) ? '' : x;
-  return CSV_COLS.join(',') + '\n' + s.rows.map(r => [r.id, r.mechanism, r.H, r.Hr, r.t, r.bx, r.by, r.diatoneStep, r.mu, r.muG, r.e, r.rho,
+  return csvLine(CSV_COLS) + '\n' + s.rows.map(r => csvLine([r.id, r.mechanism, r.H, r.Hr, r.t, r.bx, r.by, r.diatoneStep, r.mu, r.muG, r.e, r.rho,
     r.nSeeds, r.nCap, r.p95Break, r.p95, r.p95Range[0], r.p95Range[1], r.inc, r.p50, r.p80, r.p90, r.p99, r.Lmax, r.LmaxRange[0], r.LmaxRange[1],
     r.W, r.street && r.street.freeMedian, r.street && r.street.freeMin, r.street && r.street.nP95Reach, r.street && r.street.nLmaxReach,
-    r.street && r.street.heapAtW, r.example, r.paper && r.paper.p95, r.paper && r.paper.Lmax].map(v).join(',')).join('\n') + '\n';
+    r.street && r.street.heapAtW, r.example, r.paper && r.paper.p95, r.paper && r.paper.Lmax])).join('\n') + '\n';
 }
 
 // the paper's results for some of the examples, as a summary of a study (what the program shows before anything is
