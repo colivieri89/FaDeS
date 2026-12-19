@@ -4,7 +4,7 @@
   "version": "1.1.0",
   "description": "FaDeS (Façade Debris Simulator): rigid-block simulation of the out-of-plane overturning of masonry façades and of the debris on the street, for any wall; it also reproduces the analyses of the paper that describes the model.",
   "main": "src/main/main.js",
-  "license": "MIT",
+  "license": "GPL-3.0-only",
   "author": "Carlo Olivieri, Generoso Vaiano, Luigi Sibille, Giovanni Mochi, Francesco Fabbrocino",
   "homepage": "https://github.com/colivieri89/FaDeS",
   "repository": {
@@ -42,6 +42,7 @@
     "files": [
       "package.json",
       "LICENSE",
+      "THIRD_PARTY_NOTICES.md",
       "src/**/*",
       "examples/paper_results.json",
       "examples/walls.csv",

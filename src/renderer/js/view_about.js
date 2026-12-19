@@ -38,7 +38,7 @@
              ['Electron / Node.js', `${info.electron} / ${info.node}`], ['Stored runs of this computer', info.resultsDir]].map(([a, b]) => h('tr', {}, h('td', {}, a), h('td', {}, b)))))),
           h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'btn ghost', onclick: () => window.api.openPath(info.resultsDir) }, FD.icon('folder'), 'Open the results folder')),
           h('h2', {}, 'Licence'),
-          P('MIT licence. The trigonometric and logarithm functions are a JavaScript translation of fdlibm (Sun Microsystems, freely distributable with its notice, kept in LICENSE). planck.js is distributed under the MIT licence.')));
+          P('Copyright © 2026 Carlo Olivieri, Generoso Vaiano, Luigi Sibille, Giovanni Mochi, Francesco Fabbrocino. FaDeS is free software, distributed under the GNU General Public License v3.0, without any warranty; the text is in the file LICENSE. The trigonometric and logarithm functions are a JavaScript translation of fdlibm (Sun Microsystems) and planck.js is distributed under the MIT licence; their notices are in the file THIRD_PARTY_NOTICES.md.')));
     },
   };
 })(window.FD);

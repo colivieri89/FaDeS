@@ -252,5 +252,8 @@ one.
 
 ## Licence
 
-MIT; see [LICENSE](LICENSE). `src/sim/detmath.js` is a translation of fdlibm, © Sun Microsystems, distributed with its
-notice, which is kept in LICENSE. planck.js is distributed under the MIT licence.
+Copyright © 2026 Carlo Olivieri, Generoso Vaiano, Luigi Sibille, Giovanni Mochi, Francesco Fabbrocino.
+
+FaDeS is free software, distributed under the GNU General Public License v3.0 (see [LICENSE](LICENSE)), without any
+warranty. `src/sim/detmath.js` is a translation of fdlibm, © Sun Microsystems, and planck.js is distributed under the MIT
+licence. Their notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

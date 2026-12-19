@@ -3,7 +3,7 @@ message: "If you use this software, please cite it as below."
 type: software
 title: "FaDeS – Façade Debris Simulator: rigid-block simulation of the overturning of masonry façades and of their debris"
 version: 1.1.0
-license: MIT
+license: GPL-3.0-only
 doi: 10.5281/zenodo.24046462
 repository-code: "https://github.com/colivieri89/FaDeS"
 authors:
