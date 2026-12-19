@@ -219,9 +219,16 @@ same result. Against the paper's results for the examples:
 On Apple Silicon with Node.js 24, the command line with `--native-math` reproduces the paper's results for the
 examples bit for bit.
 
+## Verification results
+
+The results of the paper's checks are in [`verification/`](verification/README.md) as CSV tables: the runs and verdicts of the
+convergence tests in total and partial collapse, the agreement of the two engines, the known-answer impact tests and the integrity of every
+wall in total collapse. They are not part of the installers.
+
 ## Data
 
-The program ships no field data. Documented collapses can be loaded from a CSV file in the format above.
+The program ships no field data. Documented collapses can be loaded from a CSV file in the format above. In `verification/` they
+appear only with the geometry of the wall.
 
 ## Code layout
 
@@ -234,6 +241,7 @@ The program ships no field data. Documented collapses can be loaded from a CSV f
 | `src/cli` | the command line |
 | `examples` | the worked examples with the paper's results for them, the template of the CSV file of walls |
 | `test` | tests |
+| `verification` | results of the paper's checks, as CSV tables |
 
 ## Citation
 
